@@ -1,4 +1,4 @@
-name: Build Kernels
+Name: Build Kernels
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       build_all:
         description: "Build ALL variants (Overrides individual choices below)"
         required: false
-        default: true
+        default: false
         type: boolean
       build_clean:
         description: "Build: clean (No Root)"
@@ -19,22 +19,22 @@ on:
         default: false
         type: boolean
       build_ksu:
-        description: "Build: ksu (KernelSU)"
+        description: "Build: ksu (KernelSU + USB Wi-Fi/BT Drivers)"
         required: false
-        default: false
+        default: true
         type: boolean
       build_ksunext:
-        description: "Build: ksunext (KernelSU-Next)"
+        description: "Build: ksunext (KernelSU-Next + USB Wi-Fi/BT Drivers)"
         required: false
         default: false
         type: boolean
       build_ksu_susfs:
-        description: "Build: ksu-susfs (KernelSU + SUSFS)"
+        description: "Build: ksu-susfs (KernelSU + SUSFS + USB Wi-Fi/BT)"
         required: false
         default: false
         type: boolean
       build_ksunext_susfs:
-        description: "Build: ksunext-susfs (KernelSU-Next + SUSFS)"
+        description: "Build: ksunext-susfs (KernelSU-Next + SUSFS + USB Wi-Fi/BT)"
         required: false
         default: false
         type: boolean
@@ -74,7 +74,7 @@ jobs:
       - id: set-matrix
         run: |
           SELECTED=()
-          if [[ "${{ github.event.inputs.build_all }}" == "true" || -z "${{ github.event.inputs.build_all }}" ]]; then
+          if [[ "${{ github.event.inputs.build_all }}" == "true" ]]; then
             SELECTED=("clean" "permissive" "ksu" "ksunext" "ksu-susfs" "ksunext-susfs")
           else
             [[ "${{ github.event.inputs.build_clean }}" == "true" ]] && SELECTED+=("clean")
@@ -84,7 +84,7 @@ jobs:
             [[ "${{ github.event.inputs.build_ksu_susfs }}" == "true" ]] && SELECTED+=("ksu-susfs")
             [[ "${{ github.event.inputs.build_ksunext_susfs }}" == "true" ]] && SELECTED+=("ksunext-susfs")
           fi
-          [[ ${#SELECTED[@]} -eq 0 ]] && SELECTED=("clean" "permissive" "ksu" "ksunext" "ksu-susfs" "ksunext-susfs")
+          [[ ${#SELECTED[@]} -eq 0 ]] && SELECTED=("ksu")
 
           SEL_JSON=$(printf '%s\n' "${SELECTED[@]}" | jq -R . | jq -s -c .)
           VARIANTS_JSON='[
@@ -129,7 +129,7 @@ jobs:
           echo "DATE=$(date +'%Y-%m-%d')" >> "$GITHUB_ENV"
           KVER=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{printf "%s.%s.%s",v,p,s}' Makefile)
           echo "KVER=$KVER" >> "$GITHUB_ENV"
-          echo "Build date: $(date +'%Y-%m-%d %H:%M:%S UTC') | Kernel: $KVER"
+          echo "Build date: $(date +'%Y-%m-%d %H:%M:%S UTC') | Kernel:$KVER"
 
       - name: Install build dependencies
         env:
@@ -190,12 +190,11 @@ jobs:
           if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]; then
             git fetch --unshallow 2>/dev/null || true
           fi
-          KSU_VERSION=$(( 30000 + $(git rev-list --count HEAD) ))
+          KSU_VERSION=$(( 30000 +$(git rev-list --count HEAD) ))
           KSU_GIT_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v4.1.3")
           cd "$GITHUB_WORKSPACE"
           echo "KSU version: $KSU_VERSION ($KSU_GIT_TAG)"
 
-          # Copy physical KSU driver & UAPI headers (avoid broken symlinks)
           rm -rf drivers/kernelsu
           cp -R "$KSU_DIR/kernel" drivers/kernelsu
           REAL_UAPI_SRC=$(readlink -f "$KSU_DIR/uapi" 2>/dev/null || readlink -f "$KSU_DIR/kernel/include/uapi" 2>/dev/null || true)
@@ -245,9 +244,9 @@ jobs:
             printf '%s\n' \
               '' \
               '## For susfs stuff ##' \
-              'ifeq ($(shell test -e $(srctree)/fs/susfs.c; echo $$?),0)' \
+              'ifeq ($(shell test -e $(srctree)/fs/susfs.c; echo$$?),0)' \
               '$(eval SUSFS_VERSION=$(shell grep -E '\''^#define SUSFS_VERSION'\'' $(srctree)/include/linux/susfs.h | cut -d'\'' '\'' -f3 | tr -d '\''"'\''))' \
-              '$(info -- SUSFS_VERSION: $(SUSFS_VERSION))' \
+              '$(info -- SUSFS_VERSION:$(SUSFS_VERSION))' \
               'endif' >> kernel/Makefile
           fi
           find . -name '*.rej' -delete 2>/dev/null || true
@@ -260,7 +259,7 @@ jobs:
           patch -p1 --forward < scripts/patches/kernel/0003-ntsync-android13-5.15.patch
           find . -name '*.rej' -delete 2>/dev/null || true
 
-      - name: Configure build options
+      - name: Configure build options & USB Wi-Fi/BT drivers
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -286,7 +285,22 @@ jobs:
             --disable CONFIG_LOCALVERSION_AUTO \
             --set-str CONFIG_LOCALVERSION "${{ env.BUILD_LOCALVERSION }}" \
             --enable CONFIG_TMPFS_XATTR \
-            --enable CONFIG_BBG
+            --enable CONFIG_BBG \
+            --enable CONFIG_CFG80211 \
+            --enable CONFIG_CFG80211_WEXT \
+            --module CONFIG_MAC80211 \
+            --module CONFIG_RT2X00 \
+            --module CONFIG_RT2800USB \
+            --enable CONFIG_RT2800USB_RT33XX \
+            --enable CONFIG_RT2800USB_RT35XX \
+            --enable CONFIG_RT2800USB_RT3573 \
+            --enable CONFIG_RT2800USB_RT53XX \
+            --enable CONFIG_RT2800USB_RT55XX \
+            --module CONFIG_ATH9K_HTC \
+            --module CONFIG_RTL8XXXU \
+            --enable CONFIG_RTL8XXXU_UNTESTED \
+            --module CONFIG_BT_HCIBTUSB \
+            --enable CONFIG_BT_HCIBTUSB_RTL
 
           if [[ "${{ matrix.permissive }}" == "true" ]]; then
             ./scripts/config --file "$CFG" \
@@ -343,7 +357,7 @@ jobs:
           make $MAKE_PARAMS CC="ccache clang" HOSTCC="ccache gcc"
           make $MAKE_PARAMS CC="ccache clang" HOSTCC="ccache gcc" dtbs
           if [[ "${{ matrix.kernelsu }}" != "none" ]]; then
-            rm -rf "$HOME/mod_out" "$HOME/rtl8812au"
+            rm -rf "$HOME/mod_out" "$HOME/rtl8812au" "$HOME/rtl8821cu"
             make $MAKE_PARAMS CC="ccache clang" HOSTCC="ccache gcc" INSTALL_MOD_PATH="$HOME/mod_out" INSTALL_MOD_STRIP=1 modules_install
 
             echo "Building RTL8812AU (88XXau.ko) NetHunter Wi-Fi module..."
@@ -358,17 +372,31 @@ jobs:
               llvm-strip --strip-debug "$HOME/rtl8812au/88XXau.ko"
               echo "Built 88XXau.ko cleanly"
             fi
+
+            echo "Building RTL8821CU (8821cu.ko) Combo Wi-Fi + BT module..."
+            git clone --depth=1 https://github.com/morrownr/8821cu-20210916.git "$HOME/rtl8821cu"
+            make -C "$GITHUB_WORKSPACE" $MAKE_PARAMS M="$HOME/rtl8821cu" \
+              TopDIR="$HOME/rtl8821cu" CONFIG_RTL8821CU=m \
+              CC="ccache clang" HOSTCC="ccache gcc" \
+              KCFLAGS="-Wno-unknown-warning-option" \
+              CONFIG_PLATFORM_I386_PC=n CONFIG_PLATFORM_ARM64_RPI=n CONFIG_PLATFORM_ANDROID_ARM64=y \
+              USER_EXTRA_CFLAGS="-DCONFIG_LITTLE_ENDIAN -Wno-error -Wno-unknown-warning-option" modules || true
+            if [[ -f "$HOME/rtl8821cu/8821cu.ko" ]]; then
+              llvm-strip --strip-debug "$HOME/rtl8821cu/8821cu.ko"
+              echo "Built 8821cu.ko cleanly"
+            fi
           fi
-          BUILD_ELAPSED=$(( $(date +%s) - BUILD_START ))
-          echo "Compiled in $(( BUILD_ELAPSED / 60 ))m $(( BUILD_ELAPSED % 60 ))s"
+          BUILD_ELAPSED=$(($(date +%s) - BUILD_START ))
+          echo "Compiled in $(( BUILD_ELAPSED / 60 ))m$(( BUILD_ELAPSED % 60 ))s"
 
       - name: Verify kernel & pack DTBOs
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/out/arch/arm64/boot"
           [[ -f "$OUT/Image" ]] || { echo "Kernel Image missing!"; exit 1; }
-          python3 scripts/mkdtboimg.py create dtbo-m35x.img $(ls "$OUT/dts/samsung/m35x/"*.dtbo | sort)
-          python3 scripts/mkdtboimg.py create dtbo-a35x.img $(ls "$OUT/dts/samsung/a35x/"*.dtbo | sort)
+          [[ -d "$OUT/dts/samsung/m35x" ]] && python3 scripts/mkdtboimg.py create dtbo-m35x.img $(ls "$OUT/dts/samsung/m35x/"*.dtbo | sort) || true
+          [[ -d "$OUT/dts/samsung/a35x" ]] && python3 scripts/mkdtboimg.py create dtbo-a35x.img $(ls "$OUT/dts/samsung/a35x/"*.dtbo | sort) || true
+          [[ -d "$OUT/dts/samsung/e54x" ]] && python3 scripts/mkdtboimg.py create dtbo-e54x.img $(ls "$OUT/dts/samsung/e54x/"*.dtbo | sort) || true
 
       - name: Create AnyKernel3 flashable zip
         run: |
@@ -377,7 +405,7 @@ jobs:
           ZIP_NAME="${KERNEL_NAME#-}-${{ env.DATE }}.zip"
 
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" "$HOME/AnyKernel3/"
-          cp dtbo-m35x.img dtbo-a35x.img "$HOME/AnyKernel3/"
+          cp dtbo-*.img "$HOME/AnyKernel3/" 2>/dev/null || true
 
           rm -rf "$HOME/AnyKernel3/modules"
           if [[ "${{ matrix.kernelsu }}" != "none" ]]; then
@@ -385,103 +413,12 @@ jobs:
             mkdir -p "$MOD_DST"
             for mod in btusb.ko btrtl.ko btintel.ko btbcm.ko \
                        mac80211.ko ath.ko ath9k_hw.ko ath9k_common.ko ath9k_htc.ko \
-                       rtl8187.ko eeprom_93cx6.ko \
+                       rtl8187.ko eeprom_93cx6.ko rtl8xxxu.ko \
                        rt2x00lib.ko rt2x00usb.ko rt2800lib.ko rt2800usb.ko rt73usb.ko rt2500usb.ko; do
               find "$HOME/mod_out/lib/modules" -name "$mod" -exec cp -t "$MOD_DST/" {} +
             done
             [[ -f "$HOME/rtl8812au/88XXau.ko" ]] && cp "$HOME/rtl8812au/88XXau.ko" "$MOD_DST/"
+            [[ -f "$HOME/rtl8821cu/8821cu.ko" ]] && cp "$HOME/rtl8821cu/8821cu.ko" "$MOD_DST/"
             MOD_COUNT=$(ls -1 "$MOD_DST/" | wc -l)
             echo "Packaged $MOD_COUNT stripped NetHunter modules for AK3 systemless install"
-            sed -i -e 's/do.modules=0/do.modules=1/g' -e 's/do.systemless=0/do.systemless=1/g' "$HOME/AnyKernel3/anykernel.sh"
-          else
-            sed -i -e 's/do.modules=1/do.modules=0/g' -e 's/do.systemless=1/do.systemless=0/g' "$HOME/AnyKernel3/anykernel.sh"
-          fi
-
-          cd "$HOME/AnyKernel3"
-          7z a "$ZIP_NAME" . -xr'!*.git*' | tail -1
-          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
-
-      - name: Upload kernel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Bizarre-Kernel-${{ matrix.variant }}-${{ env.DATE }}
-          path: /home/runner/AnyKernel3/*.zip
-          if-no-files-found: error
-          retention-days: 7
-
-  publish-release:
-    name: Publish GitHub Release
-    needs: [build]
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: write
-    if: always() && !cancelled() && (needs.build.result == 'success' || contains(needs.build.result, 'success'))
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: Makefile
-
-      - id: meta
-        run: |
-          echo "DATE=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
-          KVER=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{printf "%s.%s.%s",v,p,s}' Makefile)
-          echo "KVER=$KVER" >> "$GITHUB_OUTPUT"
-
-      - name: Download kernel artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: Bizarre-Kernel-*
-          path: /home/runner/release
-          merge-multiple: true
-
-      - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2.6.1
-        with:
-          files: /home/runner/release/*.zip
-          name: Bizarre Kernel - ${{ steps.meta.outputs.DATE }}
-          tag_name: ${{ steps.meta.outputs.DATE }}
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
-          overwrite_files: true
-          body: |
-            **Bizarre Kernel** (`s5e8835`)
-
-            - **Base:** `android13-${{ steps.meta.outputs.KVER }}` (GKI) | **Targets:** One UI 6–9 (Android 14–17)
-            - **Variants:** `clean`, `permissive`, `ksu`, `ksunext`, `ksu+susfs`, `ksunext+susfs`
-            - **Flash:** Flash the matching `.zip` in TWRP / OrangeFox or FKM
-            - **Source:** https://github.com/${{ github.repository }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prune old ccache entries
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
-            --jq '[.[] | select(.key | startswith("ccache-kbuild-"))] | sort_by(.createdAt) | reverse | .[2:][].id' \
-            | xargs -r -n1 gh cache delete --repo "${{ github.repository }}" || true
-
-  notify-release:
-    name: Send Release Notification
-    runs-on: ubuntu-latest
-    needs: [publish-release]
-    if: github.event.inputs.notifications == 'true' && needs.publish-release.result == 'success'
-    steps:
-      - id: date
-        run: echo "DATE=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
-
-      - name: Send Telegram release notification
-        run: |
-          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
-            -F chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
-            -F message_thread_id="${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}" \
-            -F parse_mode="Markdown" \
-            -F disable_web_page_preview=true \
-            -F text="$(printf '%s\n' \
-              '🎉 *New Bizarre Kernel Release*' \
-              '━━━━━━━━━━━━━━━━━━━━━━' \
-              '🗓️ *Date:* \`${{ steps.date.outputs.DATE }}\`' \
-              '📱 *Platform:* \`s5e8835\`' \
-              '━━━━━━━━━━━━━━━━━━━━━━' \
-              '📥 [Download from GitHub Releases](https://github.com/${{ github.repository }}/releases/tag/${{ steps.date.outputs.DATE }})')"
+            sed -i -

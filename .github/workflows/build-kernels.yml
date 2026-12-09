@@ -1,4 +1,4 @@
-Name: Build Kernels
+name: Build Kernels
 
 on:
   workflow_dispatch:
